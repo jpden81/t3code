@@ -94,6 +94,7 @@ interface PreviewAutomationRequestErrorContext {
   readonly operation: PreviewAutomationOperation;
   readonly environmentId: McpInvocationContext.McpInvocationScope["environmentId"];
   readonly threadId: McpInvocationContext.McpInvocationScope["threadId"];
+  readonly projectId: McpInvocationContext.McpInvocationScope["projectId"];
   readonly providerSessionId: string;
   readonly providerInstanceId: McpInvocationContext.McpInvocationScope["providerInstanceId"];
   readonly clientId: string;
@@ -491,6 +492,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         operation: input.operation,
         environmentId: input.scope.environmentId,
         threadId: input.scope.threadId,
+        projectId: input.scope.projectId,
         providerSessionId: input.scope.providerSessionId,
         providerInstanceId: input.scope.providerInstanceId,
         clientId: connection.clientId,
@@ -530,6 +532,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         request: {
           requestId,
           threadId: input.scope.threadId,
+          projectId: input.scope.projectId,
           tabId: requestContext.tabId,
           tabIdExplicit: input.tabId !== undefined,
           operation: input.operation,

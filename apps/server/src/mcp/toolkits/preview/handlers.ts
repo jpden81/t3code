@@ -2,6 +2,8 @@ import * as Effect from "effect/Effect";
 import type {
   PreviewAutomationOperation,
   PreviewAutomationOpenInput,
+  BrowserCredentialProfileListResult,
+  PreviewAutomationCredentialUseResult,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationRecordingStatus,
   PreviewAutomationResizeResult,
@@ -81,6 +83,16 @@ const handlers = {
   preview_click: (input) =>
     invokeTargeted<void>("click", input, input.timeoutMs).pipe(Effect.as({})),
   preview_type: (input) => invokeTargeted<void>("type", input, input.timeoutMs).pipe(Effect.as({})),
+  browser_credential_list: (input) =>
+    invokeTargeted<BrowserCredentialProfileListResult>("credentialList", input ?? {}),
+  preview_fill_credential: (input) =>
+    invokeTargeted<PreviewAutomationCredentialUseResult>("credentialFill", input, input.timeoutMs),
+  preview_navigate_credential: (input) =>
+    invokeTargeted<PreviewAutomationCredentialUseResult>(
+      "credentialNavigate",
+      input,
+      input.timeoutMs,
+    ),
   preview_press: (input) => invokeTargeted<void>("press", input).pipe(Effect.as({})),
   preview_scroll: (input) => invokeTargeted<void>("scroll", input).pipe(Effect.as({})),
   preview_evaluate: (input) =>

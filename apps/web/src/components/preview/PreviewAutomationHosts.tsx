@@ -600,6 +600,33 @@ function PreviewAutomationHost(props: { readonly environmentId: EnvironmentId })
               request.input as Parameters<typeof ready.bridge.automation.type>[1],
             );
           }
+          case "credentialList": {
+            if (!window.desktopBridge?.browserCredentials) {
+              throw new PreviewAutomationTargetUnavailableError(unavailableTarget);
+            }
+            return await window.desktopBridge.browserCredentials.list({
+              environmentId,
+              projectId: request.projectId,
+            });
+          }
+          case "credentialFill": {
+            const ready = await requireReadyTab();
+            return await ready.bridge.automation.credentialFill(
+              ready.runtimeTabId,
+              environmentId,
+              request.projectId,
+              request.input as Parameters<typeof ready.bridge.automation.credentialFill>[3],
+            );
+          }
+          case "credentialNavigate": {
+            const ready = await requireReadyTab();
+            return await ready.bridge.automation.credentialNavigate(
+              ready.runtimeTabId,
+              environmentId,
+              request.projectId,
+              request.input as Parameters<typeof ready.bridge.automation.credentialNavigate>[3],
+            );
+          }
           case "press": {
             const ready = await requireReadyTab();
             return await ready.bridge.automation.press(

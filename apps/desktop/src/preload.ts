@@ -28,6 +28,11 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 }
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  browserCredentials: {
+    list: (scope) => ipcRenderer.invoke(IpcChannels.BROWSER_CREDENTIAL_LIST_CHANNEL, scope),
+    save: (input) => ipcRenderer.invoke(IpcChannels.BROWSER_CREDENTIAL_SAVE_CHANNEL, input),
+    remove: (input) => ipcRenderer.invoke(IpcChannels.BROWSER_CREDENTIAL_REMOVE_CHANNEL, input),
+  },
   getAppBranding: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_APP_BRANDING_CHANNEL);
     if (typeof result !== "object" || result === null) {
@@ -238,6 +243,20 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_CLICK_CHANNEL, { tabId, input }),
       type: (tabId, input) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_TYPE_CHANNEL, { tabId, input }),
+      credentialFill: (tabId, environmentId, projectId, input) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_CREDENTIAL_FILL_CHANNEL, {
+          tabId,
+          environmentId,
+          projectId,
+          input,
+        }),
+      credentialNavigate: (tabId, environmentId, projectId, input) =>
+        ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_CREDENTIAL_NAVIGATE_CHANNEL, {
+          tabId,
+          environmentId,
+          projectId,
+          input,
+        }),
       press: (tabId, input) =>
         ipcRenderer.invoke(IpcChannels.PREVIEW_AUTOMATION_PRESS_CHANNEL, { tabId, input }),
       scroll: (tabId, input) =>

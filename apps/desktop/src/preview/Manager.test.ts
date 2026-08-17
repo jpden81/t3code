@@ -1,5 +1,11 @@
 import { it as effectIt } from "@effect/vitest";
-import type { DesktopPreviewRecordingFrame } from "@t3tools/contracts";
+import {
+  BrowserCredentialProfileId,
+  EnvironmentId,
+  ProjectId,
+  type BrowserCredentialProfileMetadata,
+  type DesktopPreviewRecordingFrame,
+} from "@t3tools/contracts";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -18,8 +24,11 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopBrowserCredentials from "../settings/DesktopBrowserCredentials.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import * as PreviewManager from "./Manager.ts";
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 describe("fitPictureInPictureContentSize", () => {
   it("preserves the PiP content area across aspect-ratio changes", () => {
@@ -133,10 +142,29 @@ const fileSystemLayer = FileSystem.layerNoop({
     }),
 });
 
+let credentialProfiles: readonly BrowserCredentialProfileMetadata[] = [];
+let credentialSecret = "";
+const browserCredentialsLayer = Layer.succeed(
+  DesktopBrowserCredentials.DesktopBrowserCredentials,
+  DesktopBrowserCredentials.DesktopBrowserCredentials.of({
+    list: () => Effect.succeed(credentialProfiles),
+    save: () => Effect.die("unexpected browser credential save"),
+    remove: () => Effect.void,
+    resolveForUse: ({ profileId }) => {
+      const profile = credentialProfiles.find((candidate) => candidate.id === profileId);
+      return profile
+        ? Effect.succeed({ profile, value: credentialSecret })
+        : Effect.die("unexpected browser credential resolve");
+    },
+    recordUse: () => Effect.void,
+  }),
+);
+
 const layer = PreviewManager.layer.pipe(
   Layer.provideMerge(browserSessionLayer),
   Layer.provideMerge(environmentLayer),
   Layer.provideMerge(fileSystemLayer),
+  Layer.provideMerge(browserCredentialsLayer),
   Layer.provideMerge(Path.layer),
   Layer.provideMerge(Layer.succeed(HostProcessPlatform, "darwin")),
 );
@@ -328,6 +356,8 @@ describe("PreviewManager", () => {
     writeImage.mockClear();
     createFromPath.mockClear();
     webviewSend.mockClear();
+    credentialProfiles = [];
+    credentialSecret = "";
   });
 
   effectIt.effect("reports an unregistered webview as temporarily unavailable", () =>
@@ -3147,6 +3177,254 @@ describe("PreviewManager", () => {
           unmodifiedText: "!",
         });
         expect(restoreFocus).toHaveBeenCalledTimes(3);
+      }),
+    ),
+  );
+
+  effectIt.effect("keeps protected credential values out of results and redacts CDP failures", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-credential-test");
+        const projectId = ProjectId.make("project-credential-test");
+        const profileId = BrowserCredentialProfileId.make("profile-credential-test");
+        credentialSecret = "T3_BROWSER_SECRET_SENTINEL_91d0a4";
+        credentialProfiles = [
+          {
+            id: profileId,
+            environmentId,
+            projectId,
+            label: "Dev login",
+            environment: "development",
+            loginUrl: "https://example.com/login",
+            allowedOrigins: ["https://example.com"],
+            fields: [{ name: "password", purpose: "password" }],
+            consent: "always-for-project",
+            createdAt: "2026-08-18T00:00:00.000Z",
+            updatedAt: "2026-08-18T00:00:00.000Z",
+          },
+        ];
+        let currentUrl = "https://example.com/login";
+        let locatorIndex = 0;
+        let failProtectedFill = false;
+        const sendCommand = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "Runtime.evaluate") {
+            const expression = typeof params?.["expression"] === "string" ? params.expression : "";
+            if (expression.includes("Boolean(globalThis.__t3PlaywrightInjected)")) {
+              return { result: { value: true } };
+            }
+            locatorIndex += 1;
+            return {
+              result: { objectId: locatorIndex === 1 ? "password-object" : "submit-object" },
+            };
+          }
+          if (method === "Runtime.callFunctionOn" && params?.["objectId"] === "password-object") {
+            const args = params["arguments"];
+            if (Array.isArray(args) && args.length > 0) {
+              if (failProtectedFill) throw new Error(`echo:${credentialSecret}`);
+              return { result: { value: true } };
+            }
+            return { result: { value: false } };
+          }
+          if (method === "Runtime.callFunctionOn" && params?.["objectId"] === "submit-object") {
+            currentUrl = `https://example.com/dashboard?code=${credentialSecret}`;
+            return { result: { value: true } };
+          }
+          return undefined;
+        });
+        fromId.mockReturnValue({
+          id: 42,
+          isDestroyed: () => false,
+          getType: () => "webview",
+          getURL: () => currentUrl,
+          getTitle: () => "Example",
+          isLoading: () => false,
+          isDevToolsOpened: () => false,
+          getZoomFactor: () => 1,
+          setZoomFactor: vi.fn(),
+          on: vi.fn(),
+          off: vi.fn(),
+          ipc: { on: vi.fn(), off: vi.fn() },
+          send: webviewSend,
+          session: { fetch: vi.fn() },
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+          setWindowOpenHandler: vi.fn(),
+          debugger: {
+            isAttached: () => false,
+            attach: vi.fn(),
+            sendCommand,
+            on: vi.fn(),
+            off: vi.fn(),
+          },
+        } as never);
+
+        yield* manager.createTab("tab_credential");
+        yield* manager.registerWebview("tab_credential", 42);
+        const result = yield* manager.automationCredentialFill(
+          "tab_credential",
+          environmentId,
+          projectId,
+          {
+            profileId,
+            field: "password",
+            locator: "css=input[type=password]",
+            submitLocator: "role=button[name='Continue']",
+          },
+        );
+
+        expect(result.finalUrl).toBe("https://example.com/dashboard");
+        expect(encodeUnknownJson(result)).not.toContain(credentialSecret);
+        const evaluateCalls = sendCommand.mock.calls.filter(
+          ([method]) => method === "Runtime.evaluate",
+        );
+        expect(encodeUnknownJson(evaluateCalls)).not.toContain(credentialSecret);
+
+        currentUrl = "https://example.com/login";
+        locatorIndex = 0;
+        failProtectedFill = true;
+        const failed = yield* Effect.exit(
+          manager.automationCredentialFill("tab_credential", environmentId, projectId, {
+            profileId,
+            field: "password",
+            locator: "css=input[type=password]",
+            submitLocator: "role=button[name='Continue']",
+          }),
+        );
+        expect(failed._tag).toBe("Failure");
+        expect(encodeUnknownJson(failed)).not.toContain(credentialSecret);
+      }),
+    ),
+  );
+
+  effectIt.effect("consumes a secret URL without loading or returning it", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-secret-navigation-test");
+        const projectId = ProjectId.make("project-secret-navigation-test");
+        const profileId = BrowserCredentialProfileId.make("profile-secret-navigation-test");
+        credentialSecret =
+          "https://example.com/deployment-bypass?token=T3_SECRET_URL_SENTINEL_71c8f2";
+        credentialProfiles = [
+          {
+            id: profileId,
+            environmentId,
+            projectId,
+            label: "Dev deployment bypass",
+            environment: "development",
+            loginUrl: "https://example.com/login",
+            allowedOrigins: ["https://example.com"],
+            fields: [{ name: "deployment-bypass", purpose: "secret-url" }],
+            consent: "always-for-project",
+            createdAt: "2026-08-18T00:00:00.000Z",
+            updatedAt: "2026-08-18T00:00:00.000Z",
+          },
+        ];
+        const preview = makeFaviconWebContents({
+          url: "https://example.com/login",
+          fetch: async () => new Response(null, { status: 204 }),
+        });
+        fromId.mockReturnValue(preview.webContents);
+
+        yield* manager.createTab("tab_secret_navigation");
+        yield* manager.registerWebview("tab_secret_navigation", 42);
+        const result = yield* manager.automationCredentialNavigate(
+          "tab_secret_navigation",
+          environmentId,
+          projectId,
+          { profileId, field: "deployment-bypass" },
+        );
+
+        expect(preview.fetch).toHaveBeenCalledWith(credentialSecret, {
+          redirect: "manual",
+          credentials: "include",
+        });
+        expect(preview.loadURL).toHaveBeenCalledWith("https://example.com/login");
+        expect(encodeUnknownJson(preview.loadURL.mock.calls)).not.toContain(credentialSecret);
+        expect(encodeUnknownJson(result)).not.toContain(credentialSecret);
+        expect(result).toEqual({
+          profileId,
+          status: "succeeded",
+          finalUrl: "https://example.com/login",
+        });
+      }),
+    ),
+  );
+
+  effectIt.effect("serializes credential use across preview tabs", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("environment-credential-lock-test");
+        const projectId = ProjectId.make("project-credential-lock-test");
+        const profileId = BrowserCredentialProfileId.make("profile-credential-lock-test");
+        credentialSecret = "https://example.com/bypass?token=serialized";
+        credentialProfiles = [
+          {
+            id: profileId,
+            environmentId,
+            projectId,
+            label: "Serialized bypass",
+            environment: "development",
+            loginUrl: "https://example.com/login",
+            allowedOrigins: ["https://example.com"],
+            fields: [{ name: "deployment-bypass", purpose: "secret-url" }],
+            consent: "always-for-project",
+            createdAt: "2026-08-18T00:00:00.000Z",
+            updatedAt: "2026-08-18T00:00:00.000Z",
+          },
+        ];
+        let resolveFirstResponse: (response: Response) => void = () => undefined;
+        const firstResponse = new Promise<Response>((resolve) => {
+          resolveFirstResponse = resolve;
+        });
+        const first = makeFaviconWebContents({
+          id: 42,
+          url: "https://example.com/login",
+          fetch: (url) =>
+            url === credentialSecret
+              ? firstResponse
+              : Promise.resolve(
+                  new Response(new Uint8Array(makeSourcePng()), {
+                    headers: { "content-type": "image/png" },
+                  }),
+                ),
+        });
+        const second = makeFaviconWebContents({
+          id: 43,
+          url: "https://example.com/login",
+          fetch: async (url) =>
+            url === credentialSecret
+              ? new Response(null, { status: 204 })
+              : new Response(new Uint8Array(makeSourcePng()), {
+                  headers: { "content-type": "image/png" },
+                }),
+        });
+        fromId.mockImplementation((id) =>
+          id === 42 ? first.webContents : id === 43 ? second.webContents : null,
+        );
+
+        yield* manager.createTab("tab_credential_lock_1");
+        yield* manager.registerWebview("tab_credential_lock_1", 42);
+        yield* manager.createTab("tab_credential_lock_2");
+        yield* manager.registerWebview("tab_credential_lock_2", 43);
+        const firstUse = yield* manager
+          .automationCredentialNavigate("tab_credential_lock_1", environmentId, projectId, {
+            profileId,
+            field: "deployment-bypass",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* settle(() => first.fetch.mock.calls.some(([url]) => url === credentialSecret));
+        const secondUse = yield* manager
+          .automationCredentialNavigate("tab_credential_lock_2", environmentId, projectId, {
+            profileId,
+            field: "deployment-bypass",
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Effect.yieldNow;
+
+        expect(second.fetch.mock.calls.some(([url]) => url === credentialSecret)).toBe(false);
+        resolveFirstResponse(new Response(null, { status: 204 }));
+        yield* Fiber.join(firstUse);
+        yield* Fiber.join(secondUse);
+        expect(second.fetch.mock.calls.some(([url]) => url === credentialSecret)).toBe(true);
       }),
     ),
   );

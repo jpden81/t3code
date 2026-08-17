@@ -53,6 +53,7 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { BrowserCredentialProfilesSettings } from "./BrowserCredentialProfilesSettings";
 
 const FILL_VALUE = "fill";
 const RESPONSIVE_VALUE = "responsive";
@@ -476,6 +477,7 @@ export function IntegrationsSettingsPanel() {
         ) : (
           previewDefaults
         )}
+        {previewDefaultsDisabled ? null : <BrowserCredentialProfilesSettings />}
       </SettingsSection>
     </SettingsPageContainer>
   );
