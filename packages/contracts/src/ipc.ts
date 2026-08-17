@@ -64,6 +64,9 @@ import type {
 } from "./preview.ts";
 import {
   PreviewAutomationClickInput,
+  PreviewAutomationCredentialFillInput,
+  PreviewAutomationCredentialNavigateInput,
+  PreviewAutomationCredentialUseResult,
   PreviewAutomationEvaluateInput,
   PreviewAutomationHost,
   PreviewAutomationHostFocus,
@@ -87,7 +90,7 @@ import type {
   OrchestrationSubscribeThreadInput,
   OrchestrationThreadStreamItem,
 } from "./orchestration.ts";
-import { EnvironmentId } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId } from "./baseSchemas.ts";
 import { AuthAccessTokenResult, AuthSessionState, AuthWebSocketTicketResult } from "./auth.ts";
 import { AdvertisedEndpoint } from "./remoteAccess.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
@@ -1017,6 +1020,20 @@ export const DesktopPreviewAutomationTypeInputSchema = Schema.Struct({
   input: PreviewAutomationTypeInput,
 });
 
+export const DesktopPreviewAutomationCredentialFillInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  input: PreviewAutomationCredentialFillInput,
+});
+
+export const DesktopPreviewAutomationCredentialNavigateInputSchema = Schema.Struct({
+  tabId: DesktopPreviewTabIdSchema,
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  input: PreviewAutomationCredentialNavigateInput,
+});
+
 export const DesktopPreviewAutomationPressInputSchema = Schema.Struct({
   tabId: DesktopPreviewTabIdSchema,
   input: PreviewAutomationPressInput,
@@ -1038,6 +1055,17 @@ export const DesktopPreviewAutomationWaitForInputSchema = Schema.Struct({
 });
 
 export interface DesktopBridge {
+  browserCredentials: {
+    list: (
+      scope: import("./browserCredentials.ts").BrowserCredentialProfileScopeInput,
+    ) => Promise<readonly import("./browserCredentials.ts").BrowserCredentialProfileMetadata[]>;
+    save: (
+      input: import("./browserCredentials.ts").BrowserCredentialProfileWriteInput,
+    ) => Promise<import("./browserCredentials.ts").BrowserCredentialProfileMetadata>;
+    remove: (
+      input: import("./browserCredentials.ts").BrowserCredentialProfileDeleteInput,
+    ) => Promise<void>;
+  };
   getAppBranding: () => DesktopAppBranding | null;
   /**
    * The OS locale as a BCP-47 tag, which the renderer cannot read for itself:
@@ -1189,6 +1217,18 @@ export interface DesktopPreviewBridge {
     snapshot: (tabId: string) => Promise<PreviewAutomationSnapshot>;
     click: (tabId: string, input: PreviewAutomationClickInput) => Promise<void>;
     type: (tabId: string, input: PreviewAutomationTypeInput) => Promise<void>;
+    credentialFill: (
+      tabId: string,
+      environmentId: EnvironmentId,
+      projectId: ProjectId,
+      input: PreviewAutomationCredentialFillInput,
+    ) => Promise<PreviewAutomationCredentialUseResult>;
+    credentialNavigate: (
+      tabId: string,
+      environmentId: EnvironmentId,
+      projectId: ProjectId,
+      input: PreviewAutomationCredentialNavigateInput,
+    ) => Promise<PreviewAutomationCredentialUseResult>;
     press: (tabId: string, input: PreviewAutomationPressInput) => Promise<void>;
     scroll: (tabId: string, input: PreviewAutomationScrollInput) => Promise<void>;
     evaluate: (tabId: string, input: PreviewAutomationEvaluateInput) => Promise<unknown>;

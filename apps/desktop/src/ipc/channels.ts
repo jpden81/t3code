@@ -24,6 +24,9 @@ export const SET_CLIENT_SETTINGS_CHANNEL = "desktop:set-client-settings";
 export const GET_CONNECTION_CATALOG_CHANNEL = "desktop:get-connection-catalog";
 export const SET_CONNECTION_CATALOG_CHANNEL = "desktop:set-connection-catalog";
 export const CLEAR_CONNECTION_CATALOG_CHANNEL = "desktop:clear-connection-catalog";
+export const BROWSER_CREDENTIAL_LIST_CHANNEL = "desktop:browser-credential-list";
+export const BROWSER_CREDENTIAL_SAVE_CHANNEL = "desktop:browser-credential-save";
+export const BROWSER_CREDENTIAL_REMOVE_CHANNEL = "desktop:browser-credential-remove";
 export const DISCOVER_SSH_HOSTS_CHANNEL = "desktop:discover-ssh-hosts";
 export const ENSURE_SSH_ENVIRONMENT_CHANNEL = "desktop:ensure-ssh-environment";
 export const DISCONNECT_SSH_ENVIRONMENT_CHANNEL = "desktop:disconnect-ssh-environment";
@@ -71,6 +74,10 @@ export const PREVIEW_AUTOMATION_STATUS_CHANNEL = "desktop:preview-automation-sta
 export const PREVIEW_AUTOMATION_SNAPSHOT_CHANNEL = "desktop:preview-automation-snapshot";
 export const PREVIEW_AUTOMATION_CLICK_CHANNEL = "desktop:preview-automation-click";
 export const PREVIEW_AUTOMATION_TYPE_CHANNEL = "desktop:preview-automation-type";
+export const PREVIEW_AUTOMATION_CREDENTIAL_FILL_CHANNEL =
+  "desktop:preview-automation-credential-fill";
+export const PREVIEW_AUTOMATION_CREDENTIAL_NAVIGATE_CHANNEL =
+  "desktop:preview-automation-credential-navigate";
 export const PREVIEW_AUTOMATION_PRESS_CHANNEL = "desktop:preview-automation-press";
 export const PREVIEW_AUTOMATION_SCROLL_CHANNEL = "desktop:preview-automation-scroll";
 export const PREVIEW_AUTOMATION_EVALUATE_CHANNEL = "desktop:preview-automation-evaluate";

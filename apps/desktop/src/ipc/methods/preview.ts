@@ -6,6 +6,8 @@ import {
   DesktopPreviewAutomationPressInputSchema,
   DesktopPreviewAutomationScrollInputSchema,
   DesktopPreviewAutomationTypeInputSchema,
+  DesktopPreviewAutomationCredentialFillInputSchema,
+  DesktopPreviewAutomationCredentialNavigateInputSchema,
   DesktopPreviewAutomationWaitForInputSchema,
   DesktopPreviewConfigInputSchema,
   DesktopPreviewNavigateInputSchema,
@@ -20,6 +22,7 @@ import {
   PreviewAnnotationSubmissionResultSchema,
   PreviewAutomationSnapshot,
   PreviewAutomationStatus,
+  PreviewAutomationCredentialUseResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -309,6 +312,36 @@ export const automationType = DesktopIpc.makeIpcMethod({
   }),
 });
 
+export const automationCredentialFill = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_AUTOMATION_CREDENTIAL_FILL_CHANNEL,
+  payload: DesktopPreviewAutomationCredentialFillInputSchema,
+  result: PreviewAutomationCredentialUseResult,
+  handler: Effect.fn("desktop.ipc.preview.automationCredentialFill")(function* ({
+    tabId,
+    environmentId,
+    projectId,
+    input,
+  }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.automationCredentialFill(tabId, environmentId, projectId, input);
+  }),
+});
+
+export const automationCredentialNavigate = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_AUTOMATION_CREDENTIAL_NAVIGATE_CHANNEL,
+  payload: DesktopPreviewAutomationCredentialNavigateInputSchema,
+  result: PreviewAutomationCredentialUseResult,
+  handler: Effect.fn("desktop.ipc.preview.automationCredentialNavigate")(function* ({
+    tabId,
+    environmentId,
+    projectId,
+    input,
+  }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.automationCredentialNavigate(tabId, environmentId, projectId, input);
+  }),
+});
+
 export const automationPress = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.PREVIEW_AUTOMATION_PRESS_CHANNEL,
   payload: DesktopPreviewAutomationPressInputSchema,
@@ -388,6 +421,8 @@ export const methods = [
   automationSnapshot,
   automationClick,
   automationType,
+  automationCredentialFill,
+  automationCredentialNavigate,
   automationPress,
   automationScroll,
   automationEvaluate,

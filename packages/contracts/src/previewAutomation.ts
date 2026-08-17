@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { BrowserCredentialProfileId } from "./browserCredentials.ts";
 import {
   PREVIEW_VIEWPORT_MAX_AREA,
   PreviewRenderedViewportSize,
@@ -43,6 +44,9 @@ export const PREVIEW_AUTOMATION_OPERATIONS = [
   ...PREVIEW_AUTOMATION_V1_OPERATIONS,
   "resize",
   "setColorScheme",
+  "credentialList",
+  "credentialFill",
+  "credentialNavigate",
 ] as const;
 
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_OPERATIONS);
@@ -359,6 +363,76 @@ export const PreviewAutomationTypeInput = Schema.Struct({
   });
 export type PreviewAutomationTypeInput = typeof PreviewAutomationTypeInput.Type;
 
+const CredentialFieldName = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+
+export const PreviewAutomationCredentialListInput = Schema.Struct({});
+export type PreviewAutomationCredentialListInput = typeof PreviewAutomationCredentialListInput.Type;
+
+export const PreviewAutomationCredentialFillInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  profileId: BrowserCredentialProfileId.annotate({
+    description: "Opaque browser credential profile identifier.",
+  }),
+  field: CredentialFieldName.annotate({
+    description: "Named password or token field exposed by the profile metadata.",
+  }),
+  selector: Schema.optional(LegacySelector).annotate({
+    description: "Legacy CSS selector for the protected input. Prefer locator.",
+  }),
+  locator: Schema.optional(Locator).annotate({
+    description: "Playwright selector for the protected input.",
+  }),
+  submitSelector: Schema.optional(LegacySelector).annotate({
+    description: "Legacy CSS selector for the submit control. Prefer submitLocator.",
+  }),
+  submitLocator: Schema.optional(Locator).annotate({
+    description: "Playwright selector for the submit control.",
+  }),
+  timeoutMs: OptionalTimeoutMs,
+})
+  .check(
+    Schema.makeFilter((input) => {
+      if (Number(input.selector !== undefined) + Number(input.locator !== undefined) !== 1) {
+        return "Provide exactly one protected input target.";
+      }
+      if (
+        Number(input.submitSelector !== undefined) + Number(input.submitLocator !== undefined) !==
+        1
+      ) {
+        return "Provide exactly one submit target.";
+      }
+      return true;
+    }),
+  )
+  .annotate({
+    description:
+      "Atomically resolves, fills, and submits one approved credential without returning its value.",
+  });
+export type PreviewAutomationCredentialFillInput = typeof PreviewAutomationCredentialFillInput.Type;
+
+export const PreviewAutomationCredentialNavigateInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  profileId: BrowserCredentialProfileId.annotate({
+    description: "Opaque browser credential profile identifier.",
+  }),
+  field: CredentialFieldName.annotate({
+    description: "Named secret-url field exposed by the profile metadata.",
+  }),
+  timeoutMs: OptionalTimeoutMs,
+}).annotate({
+  description:
+    "Consumes an approved secret URL on the browser host and navigates only to its sanitized public destination.",
+});
+export type PreviewAutomationCredentialNavigateInput =
+  typeof PreviewAutomationCredentialNavigateInput.Type;
+
+export const PreviewAutomationCredentialUseResult = Schema.Struct({
+  profileId: BrowserCredentialProfileId,
+  status: Schema.Literal("succeeded"),
+  finalUrl: Schema.optional(Schema.String),
+});
+export type PreviewAutomationCredentialUseResult = typeof PreviewAutomationCredentialUseResult.Type;
+
 export const PreviewAutomationPressInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
   key: Schema.String.check(Schema.isTrimmed())
@@ -594,6 +668,7 @@ export type PreviewAutomationHostFocus = typeof PreviewAutomationHostFocus.Type;
 export const PreviewAutomationRequest = Schema.Struct({
   requestId: TrimmedNonEmptyString,
   threadId: ThreadId,
+  projectId: ProjectId,
   tabId: Schema.optional(PreviewTabId),
   tabIdExplicit: Schema.optional(Schema.Boolean),
   operation: PreviewAutomationOperation,

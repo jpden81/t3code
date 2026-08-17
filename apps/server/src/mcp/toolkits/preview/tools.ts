@@ -1,5 +1,10 @@
 import {
+  BrowserCredentialProfileListResult,
   PreviewAutomationClickInput,
+  PreviewAutomationCredentialFillInput,
+  PreviewAutomationCredentialListInput,
+  PreviewAutomationCredentialNavigateInput,
+  PreviewAutomationCredentialUseResult,
   PreviewAutomationError,
   PreviewAutomationEvaluateInput,
   PreviewAutomationNavigateInput,
@@ -138,6 +143,39 @@ export const PreviewTypeTool = browserTool(
   }).annotate(Tool.Title, "Type into preview page"),
 );
 
+export const BrowserCredentialListTool = readonlyBrowserTool(
+  Tool.make("browser_credential_list", {
+    description:
+      "List redacted browser credential profiles approved for the current project. Returns metadata and field names only, never secret values.",
+    parameters: PreviewAutomationCredentialListInput,
+    success: BrowserCredentialProfileListResult,
+    failure: PreviewAutomationError,
+    dependencies,
+  }).annotate(Tool.Title, "List browser credential profiles"),
+);
+
+export const PreviewCredentialFillTool = browserTool(
+  Tool.make("preview_fill_credential", {
+    description:
+      "Atomically fill and submit one approved password or token field by opaque profile ID. The browser host resolves the value; this tool never receives or returns it. Exactly one input target and one submit target are required.",
+    parameters: PreviewAutomationCredentialFillInput,
+    success: PreviewAutomationCredentialUseResult,
+    failure: PreviewAutomationError,
+    dependencies,
+  }).annotate(Tool.Title, "Use browser credential"),
+);
+
+export const PreviewCredentialNavigateTool = browserTool(
+  Tool.make("preview_navigate_credential", {
+    description:
+      "Consume an approved secret URL by opaque profile ID on the browser host, then navigate the preview only to the profile's public destination. The private URL is never returned or placed in browser history.",
+    parameters: PreviewAutomationCredentialNavigateInput,
+    success: PreviewAutomationCredentialUseResult,
+    failure: PreviewAutomationError,
+    dependencies,
+  }).annotate(Tool.Title, "Use protected browser URL"),
+);
+
 export const PreviewPressTool = browserTool(
   Tool.make("preview_press", {
     description:
@@ -213,6 +251,9 @@ export const PreviewToolkit = Toolkit.make(
   PreviewSnapshotTool,
   PreviewClickTool,
   PreviewTypeTool,
+  BrowserCredentialListTool,
+  PreviewCredentialFillTool,
+  PreviewCredentialNavigateTool,
   PreviewPressTool,
   PreviewScrollTool,
   PreviewEvaluateTool,
@@ -229,6 +270,9 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewSetAppearanceTool,
   PreviewClickTool,
   PreviewTypeTool,
+  BrowserCredentialListTool,
+  PreviewCredentialFillTool,
+  PreviewCredentialNavigateTool,
   PreviewPressTool,
   PreviewScrollTool,
   PreviewEvaluateTool,

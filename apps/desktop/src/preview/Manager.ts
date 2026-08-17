@@ -18,6 +18,9 @@ import type {
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewTabDefaults,
   PreviewAutomationClickInput,
+  PreviewAutomationCredentialFillInput,
+  PreviewAutomationCredentialNavigateInput,
+  PreviewAutomationCredentialUseResult,
   PreviewAutomationActionEvent,
   PreviewAutomationConsoleEntry,
   PreviewAutomationEvaluateInput,
@@ -51,6 +54,7 @@ import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopBrowserCredentials from "../settings/DesktopBrowserCredentials.ts";
 import { PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL } from "../ipc/channels.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import {
@@ -482,6 +486,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const fileSystem = yield* FileSystem.FileSystem;
   const hostPlatform = yield* HostProcessPlatform;
   const path = yield* Path.Path;
+  const credentials = yield* DesktopBrowserCredentials.DesktopBrowserCredentials;
   const parentScope = yield* Scope.Scope;
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
@@ -522,6 +527,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const pictureInPictureAspectRatiosRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   const pictureInPictureMutationSemaphore = yield* Semaphore.make(1);
   const closingTabIdsRef = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const protectedTabsRef = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // Version one intentionally serializes credential use across every preview
+  // tab. This is conservative, but it closes cross-thread/profile races until
+  // the product has an explicit lease model.
+  const credentialUseSemaphore = yield* Semaphore.make(1);
   const tabLifecycleLocks = new Map<
     string,
     { readonly semaphore: Semaphore.Semaphore; users: number }
@@ -742,6 +752,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     method: string,
     params: Record<string, unknown>,
   ) {
+    const tabId = yield* tabIdForWebContents(webContentsId);
+    if (tabId !== null && (yield* Ref.get(protectedTabsRef)).has(tabId)) return;
     const timestamp = yield* currentIso;
     yield* Ref.update(diagnosticsRef, (allDiagnostics) => {
       const current = allDiagnostics.get(webContentsId);
@@ -2254,6 +2266,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const captureScreenshot = Effect.fn("PreviewManager.captureScreenshot")(function* (
     tabId: string,
   ) {
+    if ((yield* Ref.get(protectedTabsRef)).has(tabId)) {
+      return yield* new PreviewOperationError({
+        operation: "captureScreenshot.protected",
+        cause: "credential-operation-active",
+      });
+    }
     const wc = yield* requireWebContents(tabId);
     const [createdAt, millis, image] = yield* Effect.all([
       currentIso,
@@ -2267,6 +2285,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         () => wc.capturePage(),
       ),
     ]);
+    if ((yield* Ref.get(protectedTabsRef)).has(tabId)) {
+      return yield* new PreviewOperationError({
+        operation: "captureScreenshot.protected",
+        cause: "credential-operation-active",
+      });
+    }
     const id = `browser-screenshot-${artifactSiteSlug(wc.getURL())}-${millis.toString(36)}`;
     const artifactPath = path.join(resolvedArtifactDirectory, `${id}.png`);
     const data = image.toPNG();
@@ -2307,6 +2331,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const capturePreviewFrame = Effect.fn("PreviewManager.capturePreviewFrame")(function* (
     tabId: string,
   ) {
+    if ((yield* Ref.get(protectedTabsRef)).has(tabId)) return;
     const captureSession = (yield* SynchronizedRef.get(frameCaptureSessionsRef)).get(tabId);
     if (!captureSession) return;
     const wc = yield* requireWebContents(tabId);
@@ -2331,6 +2356,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           : undefined;
       }),
     );
+    if ((yield* Ref.get(protectedTabsRef)).has(tabId)) return;
     if (!currentCaptureSession) return;
     const size = yield* attempt(
       {
@@ -3235,6 +3261,460 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
+  const setProtectedTab = (tabId: string, protectedState: boolean) =>
+    Ref.update(protectedTabsRef, (tabs) => {
+      const next = new Set(tabs);
+      if (protectedState) next.add(tabId);
+      else next.delete(tabId);
+      return next;
+    });
+
+  const withProtectedTab = <A, E, R>(tabId: string, effect: Effect.Effect<A, E, R>) =>
+    setProtectedTab(tabId, true).pipe(
+      Effect.andThen(effect),
+      Effect.ensuring(setProtectedTab(tabId, false)),
+    );
+
+  const exactBrowserOrigin = (raw: string): string | null => {
+    try {
+      const url = new URL(raw);
+      return url.username || url.password ? null : url.origin;
+    } catch {
+      return null;
+    }
+  };
+
+  const sanitizedBrowserUrl = (raw: string): string | undefined => {
+    try {
+      const url = new URL(raw);
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    } catch {
+      return undefined;
+    }
+  };
+
+  const redirectedBrowserUrl = (location: string, base: string): string | null => {
+    try {
+      return new URL(location, base).toString();
+    } catch {
+      return null;
+    }
+  };
+
+  const requireCredentialProfile = Effect.fn("PreviewManager.requireCredentialProfile")(
+    function* (input: {
+      readonly environmentId: string;
+      readonly projectId: string;
+      readonly profileId: string;
+      readonly allowedPurposes: ReadonlySet<"password" | "secret-url" | "token">;
+      readonly field: string;
+      readonly liveUrl?: string;
+    }) {
+      const profiles = yield* credentials
+        .list({
+          environmentId: input.environmentId as never,
+          projectId: input.projectId as never,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new PreviewOperationError({
+                operation: "credential.profile",
+                cause,
+              }),
+          ),
+        );
+      const profile = profiles.find((candidate) => candidate.id === input.profileId);
+      if (!profile) {
+        return yield* new PreviewOperationError({
+          operation: "credential.profile",
+          cause: "not-found",
+        });
+      }
+      const field = profile.fields.find(
+        (candidate) =>
+          candidate.name === input.field && input.allowedPurposes.has(candidate.purpose),
+      );
+      if (!field) {
+        return yield* new PreviewOperationError({
+          operation: "credential.field",
+          cause: "field-not-found",
+        });
+      }
+      if (input.liveUrl !== undefined) {
+        const liveOrigin = exactBrowserOrigin(input.liveUrl);
+        if (liveOrigin === null || !profile.allowedOrigins.includes(liveOrigin)) {
+          return yield* new PreviewOperationError({
+            operation: "credential.origin",
+            cause: "origin-not-allowed",
+          });
+        }
+      }
+      const resolved = yield* credentials
+        .resolveForUse({
+          environmentId: input.environmentId,
+          projectId: input.projectId,
+          profileId: input.profileId,
+          field: input.field,
+          purpose: field.purpose,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new PreviewOperationError({
+                operation: "credential.resolve",
+                cause,
+              }),
+          ),
+        );
+      return { ...resolved, purpose: field.purpose };
+    },
+  );
+
+  const resolveCredentialElement = Effect.fn("PreviewManager.resolveCredentialElement")(function* (
+    tabId: string,
+    send: SendCommand,
+    input: { readonly selector?: string; readonly locator?: string },
+    operation: string,
+  ) {
+    const locator = automationLocator(input);
+    if (!locator) {
+      return yield* new PreviewAutomationTargetNotFoundError({
+        operation,
+        tabId,
+        ...automationSelectorDiagnostics(input),
+      });
+    }
+    yield* ensurePlaywrightInjected(tabId, send);
+    const locatorJson = yield* encodeJson(
+      { operation: `${operation}.encodeLocator`, tabId },
+      locator,
+    );
+    const response = (yield* send("Runtime.evaluate", {
+      expression: `(() => { const injected = globalThis.__t3PlaywrightInjected; return injected.querySelector(injected.parseSelector(${locatorJson}), document, true); })()`,
+      awaitPromise: true,
+      returnByValue: false,
+      userGesture: true,
+    })) as {
+      readonly result?: { readonly objectId?: string };
+      readonly exceptionDetails?: unknown;
+    };
+    const objectId = response.result?.objectId;
+    if (response.exceptionDetails || !objectId) {
+      return yield* new PreviewAutomationTargetNotFoundError({
+        operation,
+        tabId,
+        ...automationSelectorDiagnostics(input),
+      });
+    }
+    return objectId;
+  });
+
+  const automationCredentialFill = Effect.fn("PreviewManager.automationCredentialFill")(function* (
+    tabId: string,
+    environmentId: string,
+    projectId: string,
+    input: PreviewAutomationCredentialFillInput,
+  ) {
+    const wc = yield* requireWebContents(tabId);
+    return yield* credentialUseSemaphore
+      .withPermit(
+        withControlSession(tabId, wc, "credentialFill", (send, sendCleanup) =>
+          withProtectedTab(
+            tabId,
+            Effect.gen(function* () {
+              const initialUrl = wc.getURL();
+              const resolved = yield* requireCredentialProfile({
+                environmentId,
+                projectId,
+                profileId: input.profileId,
+                field: input.field,
+                allowedPurposes: new Set(["password", "token"]),
+                liveUrl: initialUrl,
+              });
+              // Navigation can race profile resolution. The final live-origin check
+              // occurs immediately before the secret enters the page.
+              const liveOrigin = exactBrowserOrigin(wc.getURL());
+              if (liveOrigin === null || !resolved.profile.allowedOrigins.includes(liveOrigin)) {
+                return yield* new PreviewOperationError({
+                  operation: "credential.origin",
+                  cause: "origin-not-allowed",
+                });
+              }
+              const passwordObjectId = yield* resolveCredentialElement(
+                tabId,
+                send,
+                {
+                  ...(input.selector === undefined ? {} : { selector: input.selector }),
+                  ...(input.locator === undefined ? {} : { locator: input.locator }),
+                },
+                "credentialFill",
+              );
+              const submitObjectId = yield* resolveCredentialElement(
+                tabId,
+                send,
+                {
+                  ...(input.submitSelector === undefined ? {} : { selector: input.submitSelector }),
+                  ...(input.submitLocator === undefined ? {} : { locator: input.submitLocator }),
+                },
+                "credentialSubmit",
+              );
+              const finalLiveOrigin = exactBrowserOrigin(wc.getURL());
+              if (
+                finalLiveOrigin === null ||
+                !resolved.profile.allowedOrigins.includes(finalLiveOrigin)
+              ) {
+                return yield* new PreviewOperationError({
+                  operation: "credential.origin",
+                  cause: "origin-not-allowed",
+                });
+              }
+              const clearPassword = sendCleanup("Runtime.callFunctionOn", {
+                objectId: passwordObjectId,
+                functionDeclaration:
+                  "function(){ const p=this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const s=Object.getOwnPropertyDescriptor(p,'value')?.set; if(s) s.call(this,''); else this.value=''; this.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'})); }",
+                returnByValue: true,
+                userGesture: true,
+              }).pipe(Effect.ignore);
+              const protectedUse = Effect.gen(function* () {
+                const fillResult = (yield* send("Runtime.callFunctionOn", {
+                  objectId: passwordObjectId,
+                  functionDeclaration:
+                    "function(secret,purpose){ if(this.ownerDocument !== document || !(this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) || this.disabled || this.readOnly || (purpose === 'password' && (!(this instanceof HTMLInputElement) || this.type !== 'password'))) return false; this.focus(); const p=this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; const s=Object.getOwnPropertyDescriptor(p,'value')?.set; if(s) s.call(this,secret); else this.value=secret; this.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:null})); this.dispatchEvent(new Event('change',{bubbles:true})); return true; }",
+                  arguments: [{ value: resolved.value }, { value: resolved.purpose }],
+                  awaitPromise: true,
+                  returnByValue: true,
+                  userGesture: true,
+                }).pipe(
+                  Effect.mapError(
+                    () =>
+                      new PreviewOperationError({
+                        operation: "credential.fill",
+                        cause: "redacted",
+                      }),
+                  ),
+                )) as {
+                  readonly result?: { readonly value?: unknown };
+                  readonly exceptionDetails?: unknown;
+                };
+                if (fillResult.exceptionDetails || fillResult.result?.value !== true) {
+                  return yield* new PreviewAutomationTargetNotEditableError({
+                    tabId,
+                    ...automationSelectorDiagnostics(input),
+                  });
+                }
+                const submitResult = (yield* send("Runtime.callFunctionOn", {
+                  objectId: submitObjectId,
+                  functionDeclaration:
+                    "function(){ if(this.ownerDocument !== document) return false; this.click(); return true; }",
+                  awaitPromise: true,
+                  returnByValue: true,
+                  userGesture: true,
+                }).pipe(
+                  Effect.mapError(
+                    () =>
+                      new PreviewOperationError({
+                        operation: "credential.submit",
+                        cause: "redacted",
+                      }),
+                  ),
+                )) as {
+                  readonly result?: { readonly value?: unknown };
+                  readonly exceptionDetails?: unknown;
+                };
+                if (submitResult.exceptionDetails || submitResult.result?.value !== true) {
+                  return yield* new PreviewOperationError({
+                    operation: "credential.submit",
+                    cause: "redacted",
+                  });
+                }
+                const deadline = (yield* currentMillis) + (input.timeoutMs ?? 15_000);
+                while ((yield* currentMillis) <= deadline) {
+                  if (wc.getURL() !== initialUrl) break;
+                  const state = yield* sendCleanup("Runtime.callFunctionOn", {
+                    objectId: passwordObjectId,
+                    functionDeclaration:
+                      "function(){ return { connected: this.isConnected, empty: this.value.length === 0 }; }",
+                    awaitPromise: true,
+                    returnByValue: true,
+                  }).pipe(Effect.option);
+                  if (
+                    Option.isNone(state) ||
+                    (typeof state.value === "object" &&
+                      state.value !== null &&
+                      "result" in state.value &&
+                      typeof state.value.result === "object" &&
+                      state.value.result !== null &&
+                      "value" in state.value.result &&
+                      typeof state.value.result.value === "object" &&
+                      state.value.result.value !== null &&
+                      (("connected" in state.value.result.value &&
+                        state.value.result.value.connected === false) ||
+                        ("empty" in state.value.result.value &&
+                          state.value.result.value.empty === true)))
+                  ) {
+                    break;
+                  }
+                  yield* Effect.sleep("100 millis");
+                }
+                if (wc.getURL() === initialUrl) {
+                  const stillPresent = yield* sendCleanup("Runtime.callFunctionOn", {
+                    objectId: passwordObjectId,
+                    functionDeclaration:
+                      "function(){ return this.isConnected && this.value.length > 0; }",
+                    returnByValue: true,
+                  }).pipe(Effect.option);
+                  if (
+                    Option.isSome(stillPresent) &&
+                    typeof stillPresent.value === "object" &&
+                    stillPresent.value !== null &&
+                    "result" in stillPresent.value &&
+                    typeof stillPresent.value.result === "object" &&
+                    stillPresent.value.result !== null &&
+                    "value" in stillPresent.value.result &&
+                    stillPresent.value.result.value === true
+                  ) {
+                    return yield* new PreviewAutomationTimeoutError({
+                      tabId,
+                      timeoutMs: input.timeoutMs ?? 15_000,
+                    });
+                  }
+                }
+                yield* credentials
+                  .recordUse({ profileId: input.profileId, result: "succeeded" })
+                  .pipe(Effect.ignore);
+                return {
+                  profileId: input.profileId,
+                  status: "succeeded" as const,
+                  ...(sanitizedBrowserUrl(wc.getURL()) === undefined
+                    ? {}
+                    : { finalUrl: sanitizedBrowserUrl(wc.getURL()) }),
+                } satisfies PreviewAutomationCredentialUseResult;
+              });
+              return yield* protectedUse.pipe(Effect.ensuring(clearPassword));
+            }),
+          ),
+        ),
+      )
+      .pipe(
+        Effect.tapError(() =>
+          credentials
+            .recordUse({ profileId: input.profileId, result: "failed" })
+            .pipe(Effect.ignore),
+        ),
+      );
+  });
+
+  const automationCredentialNavigate = Effect.fn("PreviewManager.automationCredentialNavigate")(
+    function* (
+      tabId: string,
+      environmentId: string,
+      projectId: string,
+      input: PreviewAutomationCredentialNavigateInput,
+    ) {
+      const wc = yield* requireWebContents(tabId);
+      return yield* credentialUseSemaphore
+        .withPermit(
+          withControlSession(tabId, wc, "credentialNavigate", () =>
+            withProtectedTab(
+              tabId,
+              Effect.gen(function* () {
+                const resolved = yield* requireCredentialProfile({
+                  environmentId,
+                  projectId,
+                  profileId: input.profileId,
+                  field: input.field,
+                  allowedPurposes: new Set(["secret-url"]),
+                });
+                const initialSecretOrigin = exactBrowserOrigin(resolved.value);
+                if (
+                  initialSecretOrigin === null ||
+                  !resolved.profile.allowedOrigins.includes(initialSecretOrigin)
+                ) {
+                  return yield* new PreviewOperationError({
+                    operation: "credential.navigation-origin",
+                    cause: "origin-not-allowed",
+                  });
+                }
+                const protectedUse = Effect.gen(function* () {
+                  let nextUrl = resolved.value;
+                  let response: Response | undefined;
+                  for (let redirects = 0; redirects <= 10; redirects += 1) {
+                    response = yield* Effect.tryPromise({
+                      try: () =>
+                        wc.session.fetch(nextUrl, { redirect: "manual", credentials: "include" }),
+                      catch: () =>
+                        new PreviewOperationError({
+                          operation: "credential.navigation-fetch",
+                          cause: "redacted",
+                        }),
+                    });
+                    const location = response.headers.get("location");
+                    if (response.status < 300 || response.status >= 400 || !location) break;
+                    const redirected = redirectedBrowserUrl(location, nextUrl);
+                    if (redirected === null) {
+                      return yield* new PreviewOperationError({
+                        operation: "credential.navigation-redirect",
+                        cause: "invalid-redirect",
+                      });
+                    }
+                    const redirectedOrigin = exactBrowserOrigin(redirected);
+                    if (
+                      redirectedOrigin === null ||
+                      !resolved.profile.allowedOrigins.includes(redirectedOrigin)
+                    ) {
+                      return yield* new PreviewOperationError({
+                        operation: "credential.navigation-redirect",
+                        cause: "origin-not-allowed",
+                      });
+                    }
+                    nextUrl = redirected;
+                  }
+                  const unresolvedRedirect =
+                    response !== undefined &&
+                    response.status >= 300 &&
+                    response.status < 400 &&
+                    response.headers.has("location");
+                  if (!response || response.status >= 400 || unresolvedRedirect) {
+                    return yield* new PreviewOperationError({
+                      operation: "credential.navigation-response",
+                      cause: "credential-invalid",
+                    });
+                  }
+                  yield* Effect.tryPromise({
+                    try: () => wc.loadURL(resolved.profile.loginUrl),
+                    catch: () =>
+                      new PreviewOperationError({
+                        operation: "credential.navigation-public-destination",
+                        cause: "redacted",
+                      }),
+                  });
+                  yield* credentials
+                    .recordUse({ profileId: input.profileId, result: "succeeded" })
+                    .pipe(Effect.ignore);
+                  return {
+                    profileId: input.profileId,
+                    status: "succeeded" as const,
+                    finalUrl: resolved.profile.loginUrl,
+                  } satisfies PreviewAutomationCredentialUseResult;
+                });
+                return yield* protectedUse;
+              }),
+            ),
+          ),
+        )
+        .pipe(
+          Effect.tapError(() =>
+            credentials
+              .recordUse({ profileId: input.profileId, result: "failed" })
+              .pipe(Effect.ignore),
+          ),
+        );
+    },
+  );
+
   const performAutomationPress = Effect.fn("PreviewManager.performAutomationPress")(function* (
     tabId: string,
     wc: Electron.WebContents,
@@ -3517,6 +3997,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   return {
     automationClick,
+    automationCredentialFill,
+    automationCredentialNavigate,
     automationEvaluate,
     automationPress,
     automationScroll,
@@ -3881,6 +4363,18 @@ export class PreviewManager extends Context.Service<
       tabId: string,
       input: PreviewAutomationClickInput,
     ) => Effect.Effect<void, PreviewManagerError>;
+    readonly automationCredentialFill: (
+      tabId: string,
+      environmentId: string,
+      projectId: string,
+      input: PreviewAutomationCredentialFillInput,
+    ) => Effect.Effect<PreviewAutomationCredentialUseResult, PreviewManagerError>;
+    readonly automationCredentialNavigate: (
+      tabId: string,
+      environmentId: string,
+      projectId: string,
+      input: PreviewAutomationCredentialNavigateInput,
+    ) => Effect.Effect<PreviewAutomationCredentialUseResult, PreviewManagerError>;
     readonly automationType: (
       tabId: string,
       input: PreviewAutomationTypeInput,
@@ -3984,6 +4478,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     automationStatus: operations.automationStatus,
     automationSnapshot: operations.automationSnapshot,
     automationClick: operations.automationClick,
+    automationCredentialFill: operations.automationCredentialFill,
+    automationCredentialNavigate: operations.automationCredentialNavigate,
     automationType: operations.automationType,
     automationPress: operations.automationPress,
     automationScroll: operations.automationScroll,

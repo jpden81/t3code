@@ -4,6 +4,7 @@ import {
   type PreviewAutomationResponse,
   type PreviewAutomationStreamEvent,
   PreviewTabId,
+  ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
@@ -21,6 +22,7 @@ import {
 
 const environmentId = EnvironmentId.make("environment-1");
 const threadId = ThreadId.make("thread-1");
+const projectId = ProjectId.make("project-1");
 const tabId = PreviewTabId.make("tab-1");
 const clientId = "client-1";
 const connectionId = "connection-1";
@@ -31,6 +33,7 @@ const request = (
 ): PreviewAutomationRequest => ({
   requestId,
   threadId,
+  projectId,
   operation: "status",
   input: {},
   timeoutMs: 15_000,
