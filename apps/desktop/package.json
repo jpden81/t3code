@@ -9,6 +9,7 @@
     "start": "node scripts/start-electron.mjs",
     "typecheck": "tsgo --noEmit",
     "test": "vp test run --passWithNoTests",
+    "assure:preview-proxy": "node scripts/preview-proxy-assurance.mjs",
     "smoke-test": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

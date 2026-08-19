@@ -363,19 +363,26 @@ export const PreviewAutomationTypeInput = Schema.Struct({
   });
 export type PreviewAutomationTypeInput = typeof PreviewAutomationTypeInput.Type;
 
-const CredentialFieldName = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+const CredentialProfileIdInput = Schema.String.check(Schema.isTrimmed())
+  .check(Schema.isNonEmpty())
+  .check(Schema.isMaxLength(128))
+  .annotate({ description: "Opaque browser credential profile identifier." });
+const CredentialFieldName = Schema.String.check(Schema.isTrimmed())
+  .check(Schema.isNonEmpty())
+  .check(Schema.isMaxLength(64));
+const CredentialFieldNameInput = CredentialFieldName.annotate({
+  description: "Named protected field exposed by the profile metadata.",
+});
 
-export const PreviewAutomationCredentialListInput = Schema.Struct({});
+export const PreviewAutomationCredentialListInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+});
 export type PreviewAutomationCredentialListInput = typeof PreviewAutomationCredentialListInput.Type;
 
 export const PreviewAutomationCredentialFillInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  profileId: BrowserCredentialProfileId.annotate({
-    description: "Opaque browser credential profile identifier.",
-  }),
-  field: CredentialFieldName.annotate({
-    description: "Named password or token field exposed by the profile metadata.",
-  }),
+  profileId: CredentialProfileIdInput,
+  field: CredentialFieldNameInput,
   selector: Schema.optional(LegacySelector).annotate({
     description: "Legacy CSS selector for the protected input. Prefer locator.",
   }),
@@ -412,12 +419,8 @@ export type PreviewAutomationCredentialFillInput = typeof PreviewAutomationCrede
 
 export const PreviewAutomationCredentialNavigateInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  profileId: BrowserCredentialProfileId.annotate({
-    description: "Opaque browser credential profile identifier.",
-  }),
-  field: CredentialFieldName.annotate({
-    description: "Named secret-url field exposed by the profile metadata.",
-  }),
+  profileId: CredentialProfileIdInput,
+  field: CredentialFieldNameInput,
   timeoutMs: OptionalTimeoutMs,
 }).annotate({
   description:

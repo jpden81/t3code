@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 const PREVIEW_PARTITION_PREFIX = "persist:t3code-preview-";
+const PREVIEW_ENV_PROXY_OPT_IN = "T3CODE_PREVIEW_USE_ENV_PROXY";
+const PREVIEW_ENV_PROXY_ENABLED_VALUES = new Set(["1", "true", "on"]);
 
 // Permissions granted to preview web content. `clipboard-sanitized-write` is the
 // Electron permission behind `navigator.clipboard.writeText()` — note it is NOT
@@ -78,9 +80,31 @@ export class BrowserSessionCacheClearError extends Schema.TaggedErrorClass<Brows
   }
 }
 
+const BrowserSessionProxyConfigurationFailure = Schema.Literals([
+  "missing-proxy-url",
+  "invalid-proxy-url",
+  "unsupported-proxy-scheme",
+  "proxy-credentials-unsupported",
+  "electron-configuration-failed",
+]);
+type BrowserSessionProxyConfigurationFailure = typeof BrowserSessionProxyConfigurationFailure.Type;
+
+export class BrowserSessionProxyConfigurationError extends Schema.TaggedErrorClass<BrowserSessionProxyConfigurationError>()(
+  "BrowserSessionProxyConfigurationError",
+  {
+    scope: Schema.String,
+    reason: BrowserSessionProxyConfigurationFailure,
+  },
+) {
+  override get message(): string {
+    return `Failed to configure the desktop preview proxy for scope ${this.scope} (${this.reason}).`;
+  }
+}
+
 export const BrowserSessionGetSessionError = Schema.Union([
   BrowserSessionPartitionDerivationError,
   BrowserSessionCreationError,
+  BrowserSessionProxyConfigurationError,
 ]);
 export type BrowserSessionGetSessionError = typeof BrowserSessionGetSessionError.Type;
 export const isBrowserSessionGetSessionError = Schema.is(BrowserSessionGetSessionError);
@@ -90,6 +114,7 @@ export const BrowserSessionError = Schema.Union([
   BrowserSessionCreationError,
   BrowserSessionStorageClearError,
   BrowserSessionCacheClearError,
+  BrowserSessionProxyConfigurationError,
 ]);
 export type BrowserSessionError = typeof BrowserSessionError.Type;
 export const isBrowserSessionError = Schema.is(BrowserSessionError);
@@ -106,6 +131,97 @@ export class BrowserSession extends Context.Service<
     readonly clearCache: () => Effect.Effect<void, BrowserSessionCacheClearError>;
   }
 >()("@t3tools/desktop/preview/BrowserSession") {}
+
+interface PreviewProxyConfiguration {
+  readonly proxyRules: string;
+  readonly proxyBypassRules?: string;
+}
+
+const firstDefined = (
+  env: Readonly<Record<string, string | undefined>>,
+  names: ReadonlyArray<string>,
+): string | undefined => {
+  for (const name of names) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+};
+
+const normalizeProxyBypassRules = (value: string | undefined): string | undefined => {
+  if (!value) return undefined;
+  const entries = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => (entry.startsWith(".") ? `*${entry}` : entry));
+  return entries.length > 0 ? entries.join(",") : undefined;
+};
+
+/**
+ * Resolve an explicitly opted-in, credential-free HTTP proxy for preview web
+ * contents. Infisical Agent Proxy's local `run` mode supplies exactly this
+ * shape. Authenticated proxy URLs are rejected until proxy authentication can
+ * be held outside agent-visible process state.
+ */
+export const resolvePreviewProxyConfiguration = (
+  env: Readonly<Record<string, string | undefined>>,
+  scope: string,
+): Effect.Effect<PreviewProxyConfiguration | null, BrowserSessionProxyConfigurationError> =>
+  Effect.gen(function* () {
+    const optIn = env[PREVIEW_ENV_PROXY_OPT_IN]?.trim().toLowerCase();
+    if (!optIn || !PREVIEW_ENV_PROXY_ENABLED_VALUES.has(optIn)) return null;
+
+    const rawProxyUrl = firstDefined(env, [
+      "HTTPS_PROXY",
+      "https_proxy",
+      "HTTP_PROXY",
+      "http_proxy",
+    ]);
+    if (!rawProxyUrl) {
+      return yield* new BrowserSessionProxyConfigurationError({
+        scope,
+        reason: "missing-proxy-url",
+      });
+    }
+
+    const proxyUrl = yield* Effect.try({
+      try: () => new URL(rawProxyUrl),
+      catch: () =>
+        new BrowserSessionProxyConfigurationError({
+          scope,
+          reason: "invalid-proxy-url",
+        }),
+    });
+    if (proxyUrl.protocol !== "http:") {
+      return yield* new BrowserSessionProxyConfigurationError({
+        scope,
+        reason: "unsupported-proxy-scheme",
+      });
+    }
+    if (proxyUrl.username || proxyUrl.password) {
+      return yield* new BrowserSessionProxyConfigurationError({
+        scope,
+        reason: "proxy-credentials-unsupported",
+      });
+    }
+    if (
+      !proxyUrl.hostname ||
+      (proxyUrl.pathname !== "" && proxyUrl.pathname !== "/") ||
+      proxyUrl.search ||
+      proxyUrl.hash
+    ) {
+      return yield* new BrowserSessionProxyConfigurationError({
+        scope,
+        reason: "invalid-proxy-url",
+      });
+    }
+
+    const proxyBypassRules = normalizeProxyBypassRules(firstDefined(env, ["NO_PROXY", "no_proxy"]));
+    return proxyBypassRules === undefined
+      ? { proxyRules: proxyUrl.origin }
+      : { proxyRules: proxyUrl.origin, proxyBypassRules };
+  });
 
 export const make = Effect.gen(function* BrowserSessionMake() {
   const crypto = yield* Crypto.Crypto;
@@ -153,7 +269,31 @@ export const make = Effect.gen(function* BrowserSessionMake() {
             partition,
             cause,
           }),
-      });
+      }).pipe(
+        Effect.flatMap(([browserSession, next]) =>
+          resolvePreviewProxyConfiguration(process.env, scope).pipe(
+            Effect.flatMap((proxyConfiguration) =>
+              proxyConfiguration === null
+                ? Effect.succeed([browserSession, next] as const)
+                : Effect.tryPromise({
+                    try: async () => {
+                      await browserSession.setProxy({
+                        mode: "fixed_servers",
+                        ...proxyConfiguration,
+                      });
+                      await browserSession.closeAllConnections();
+                      return [browserSession, next] as const;
+                    },
+                    catch: () =>
+                      new BrowserSessionProxyConfigurationError({
+                        scope,
+                        reason: "electron-configuration-failed",
+                      }),
+                  }),
+            ),
+          ),
+        ),
+      );
     });
   });
 

@@ -93,6 +93,59 @@ implement that contract without changing MCP or preview operation schemas. A
 public plugin API is intentionally deferred until adapter signing and permission
 isolation have a reviewed design.
 
+## Credential-brokering experiment
+
+Infisical Agent Proxy provides a second provider-neutral delivery mode worth
+testing before T3 grows provider adapters. Instead of resolving a password into
+the browser, the agent types a non-secret placeholder with the existing preview
+tools. The proxy substitutes the real value in the outgoing request body or
+query string after it leaves Electron. The page, agent, T3 server, and browser
+history never receive the real value.
+
+Desktop preview sessions can explicitly opt into a credential-free HTTP proxy
+from the process environment:
+
+```bash
+infisical secrets agent-proxy run \
+  --projectId=<project-id> \
+  --env=dev \
+  --path=/browser-tests \
+  --set-env T3CODE_PREVIEW_USE_ENV_PROXY=1 \
+  -- pnpm dev:desktop
+```
+
+This uses Infisical's local `run` mode. That mode gives the child a loopback
+proxy address, CA trust configuration, and placeholders, but no Infisical token
+or real secret. T3 ignores ordinary proxy environment variables unless the
+explicit opt-in is present. Only the environment-scoped preview partition is
+configured through Electron `session.setProxy`; existing pooled connections are
+closed immediately after configuration.
+
+The experiment deliberately rejects proxy URLs containing credentials.
+Infisical's standalone `start` plus `connect` mode encodes the project, folder
+scope, and a short-lived agent token in HTTP Basic proxy credentials. Supporting
+that mode safely requires a host-local credential broker and an exact
+proxy-authentication challenge handler; accepting the credential-bearing URL
+directly would make the token available to child processes and diagnostics.
+
+Other current limits:
+
+- The local Agent Proxy's OS sandbox contains the whole launched T3 process,
+  not only the preview renderer. Provider CLI state and T3's worktree-local
+  state therefore need to remain accessible through Infisical's documented
+  sandbox allowances.
+- Electron must trust the Agent Proxy MITM CA. Infisical local mode installs a
+  persistent trusted root on macOS after a one-time user confirmation. Remote
+  standalone mode needs a separate reviewed trust path because Electron does
+  not consume Node's CA environment variables automatically.
+- Substitution depends on the website's request representation. JSON,
+  form-urlencoded bodies, headers, paths, and query strings are supported by
+  Agent Proxy service rules; multipart or compressed bodies need explicit
+  verification before use.
+- Exact host and path matching, environment scope, secret rotation, and broker
+  activity records remain Infisical policy. T3's project authorization and
+  production deny policy are still separate controls.
+
 ## Prototype findings and unresolved rollout work
 
 The vertical slice deliberately exposes the places where a production design
@@ -130,6 +183,22 @@ Tests use sentinel secrets to verify encrypted-at-rest storage, redacted profile
 lists, bounded IPC schema failures, redacted CDP failures, sanitized result
 URLs, protected-URL consumption without browser navigation, exact origin and
 project rejection, unavailable-vault failure, and cross-tab credential
-serialization. Packaged Electron integration, cookie persistence, delayed
-diagnostic events, crash reporting, and telemetry capture need dedicated release
-assurance before the feature can move out of experimental status.
+serialization.
+
+The broker experiment additionally has a disposable Electron assurance harness:
+
+```bash
+pnpm --filter @t3tools/desktop assure:preview-proxy
+```
+
+It holds an obvious sentinel secret only in a fake local proxy, runs the actual
+T3 `BrowserSession` service inside Electron, and gives that browser only a
+placeholder. The harness proves password-body substitution, query substitution,
+cookie persistence, sanitized redirects, and absence of the sentinel from
+captured browser state, browser history, and child output. It uses a unique
+temporary Electron user-data directory and removes only that directory after
+exit.
+
+Real Infisical integration, packaged T3 integration, delayed diagnostic events,
+crash reporting, and telemetry capture still need dedicated release assurance
+before either delivery mode can move out of experimental status.

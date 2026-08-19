@@ -4,7 +4,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import { beforeEach, vi } from "vite-plus/test";
+import { afterEach, beforeEach, vi } from "vite-plus/test";
 
 const { fromPartition, sessions } = vi.hoisted(() => ({
   fromPartition: vi.fn(),
@@ -12,10 +12,12 @@ const { fromPartition, sessions } = vi.hoisted(() => ({
     string,
     {
       readonly clearCache: ReturnType<typeof vi.fn>;
+      readonly closeAllConnections: ReturnType<typeof vi.fn>;
       readonly clearStorageData: ReturnType<typeof vi.fn>;
       readonly getUserAgent: ReturnType<typeof vi.fn>;
       readonly setPermissionRequestHandler: ReturnType<typeof vi.fn>;
       readonly setPermissionCheckHandler: ReturnType<typeof vi.fn>;
+      readonly setProxy: ReturnType<typeof vi.fn>;
       readonly setUserAgent: ReturnType<typeof vi.fn>;
     }
   >(),
@@ -30,23 +32,46 @@ vi.mock("electron", () => ({
 import * as BrowserSession from "./BrowserSession.ts";
 
 const layer = BrowserSession.layer.pipe(Layer.provide(NodeServices.layer));
+const proxyEnvironmentNames = [
+  "T3CODE_PREVIEW_USE_ENV_PROXY",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+const originalProxyEnvironment = new Map(
+  proxyEnvironmentNames.map((name) => [name, process.env[name]] as const),
+);
 
 describe("BrowserSession", () => {
   beforeEach(() => {
+    for (const name of proxyEnvironmentNames) delete process.env[name];
     sessions.clear();
     fromPartition.mockReset();
     fromPartition.mockImplementation((partition: string) => {
       const browserSession = {
         clearCache: vi.fn(() => Promise.resolve()),
+        closeAllConnections: vi.fn(() => Promise.resolve()),
         clearStorageData: vi.fn(() => Promise.resolve()),
         getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/0.0.27"),
         setPermissionRequestHandler: vi.fn(),
         setPermissionCheckHandler: vi.fn(),
+        setProxy: vi.fn(() => Promise.resolve()),
         setUserAgent: vi.fn(),
       };
       sessions.set(partition, browserSession);
       return browserSession;
     });
+  });
+
+  afterEach(() => {
+    for (const name of proxyEnvironmentNames) {
+      const value = originalProxyEnvironment.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   it.effect("derives deterministic partitions and memoizes sessions", () =>
@@ -62,6 +87,109 @@ describe("BrowserSession", () => {
       assert.strictEqual(fromPartition.mock.calls.length, 1);
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect("configures an opted-in credential-free proxy for only the preview session", () => {
+    process.env.T3CODE_PREVIEW_USE_ENV_PROXY = "true";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:17322";
+    process.env.NO_PROXY = "localhost,127.0.0.1,.internal.example";
+
+    return Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const partition = yield* browserSessions.getPartition("environment-proxied");
+      yield* browserSessions.getSession("environment-proxied");
+
+      const browserSession = sessions.get(partition);
+      assert.isDefined(browserSession);
+      assert.deepEqual(browserSession.setProxy.mock.calls, [
+        [
+          {
+            mode: "fixed_servers",
+            proxyRules: "http://127.0.0.1:17322",
+            proxyBypassRules: "localhost,127.0.0.1,*.internal.example",
+          },
+        ],
+      ]);
+      assert.strictEqual(browserSession.closeAllConnections.mock.calls.length, 1);
+
+      yield* browserSessions.getSession("environment-proxied");
+      assert.strictEqual(browserSession.setProxy.mock.calls.length, 1);
+      assert.strictEqual(browserSession.closeAllConnections.mock.calls.length, 1);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not configure process proxy variables without explicit preview opt-in", () => {
+    process.env.HTTPS_PROXY = "http://127.0.0.1:17322";
+
+    return Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const partition = yield* browserSessions.getPartition("environment-direct");
+      yield* browserSessions.getSession("environment-direct");
+
+      const browserSession = sessions.get(partition);
+      assert.isDefined(browserSession);
+      assert.strictEqual(browserSession.setProxy.mock.calls.length, 0);
+      assert.strictEqual(browserSession.closeAllConnections.mock.calls.length, 0);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("rejects authenticated proxy URLs without retaining their credentials", () => {
+    const sentinel = "agent-token-sentinel-never-log";
+    process.env.T3CODE_PREVIEW_USE_ENV_PROXY = "1";
+    process.env.HTTPS_PROXY = `http://project:${encodeURIComponent(`dev/path:${sentinel}`)}@127.0.0.1:17322`;
+
+    return Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const error = yield* browserSessions
+        .getSession("environment-authenticated")
+        .pipe(Effect.flip);
+
+      assert.instanceOf(error, BrowserSession.BrowserSessionProxyConfigurationError);
+      assert.isTrue(BrowserSession.isBrowserSessionGetSessionError(error));
+      assert.isTrue(BrowserSession.isBrowserSessionError(error));
+      assert.equal(error.reason, "proxy-credentials-unsupported");
+      assert.notInclude(Object.values(error).join("|"), sentinel);
+      assert.notInclude(error.message, sentinel);
+      for (const browserSession of sessions.values()) {
+        assert.strictEqual(browserSession.setProxy.mock.calls.length, 0);
+      }
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("redacts Electron proxy failures and does not memoize the failed session", () => {
+    process.env.T3CODE_PREVIEW_USE_ENV_PROXY = "on";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:17322";
+    const nativeMessage = "native proxy failure with sensitive diagnostics";
+    fromPartition.mockImplementation((partition: string) => {
+      const browserSession = {
+        clearCache: vi.fn(() => Promise.resolve()),
+        closeAllConnections: vi.fn(() => Promise.resolve()),
+        clearStorageData: vi.fn(() => Promise.resolve()),
+        getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/0.0.27"),
+        setPermissionRequestHandler: vi.fn(),
+        setPermissionCheckHandler: vi.fn(),
+        setProxy: vi.fn(() => Promise.reject(new Error(nativeMessage))),
+        setUserAgent: vi.fn(),
+      };
+      sessions.set(partition, browserSession);
+      return browserSession;
+    });
+
+    return Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const firstError = yield* browserSessions.getSession("environment-failing").pipe(Effect.flip);
+      const secondError = yield* browserSessions
+        .getSession("environment-failing")
+        .pipe(Effect.flip);
+
+      for (const error of [firstError, secondError]) {
+        assert.instanceOf(error, BrowserSession.BrowserSessionProxyConfigurationError);
+        assert.equal(error.reason, "electron-configuration-failed");
+        assert.notInclude(Object.values(error).join("|"), nativeMessage);
+        assert.notInclude(error.message, nativeMessage);
+      }
+      assert.strictEqual(fromPartition.mock.calls.length, 2);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("grants clipboard-sanitized-write through both the request and check handlers", () =>
     Effect.gen(function* () {

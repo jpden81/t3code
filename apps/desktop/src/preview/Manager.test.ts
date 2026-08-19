@@ -492,8 +492,8 @@ describe("PreviewManager", () => {
           getTitle: () => "",
           isLoading: () => false,
           getZoomFactor: () => 1,
-          setZoomFactor: vi.fn(),
           setAudioMuted: vi.fn(),
+          setZoomFactor: vi.fn(),
           isCurrentlyAudible: () => false,
           loadURL,
           on: vi.fn((event: string, listener: (...args: never[]) => void) => {
@@ -3240,6 +3240,7 @@ describe("PreviewManager", () => {
           isLoading: () => false,
           isDevToolsOpened: () => false,
           getZoomFactor: () => 1,
+          setAudioMuted: vi.fn(),
           setZoomFactor: vi.fn(),
           on: vi.fn(),
           off: vi.fn(),
