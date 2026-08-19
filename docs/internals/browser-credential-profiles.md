@@ -103,7 +103,11 @@ query string after it leaves Electron. The page, agent, T3 server, and browser
 history never receive the real value.
 
 Desktop preview sessions can explicitly opt into a credential-free HTTP proxy
-from the process environment:
+from the process environment. The seam is intentionally generic and is covered
+by the disposable assurance harness below. It is not yet a supported Infisical
+launch recipe.
+
+An initially attractive local launch shape was:
 
 ```bash
 infisical secrets agent-proxy run \
@@ -114,12 +118,20 @@ infisical secrets agent-proxy run \
   -- pnpm dev:desktop
 ```
 
-This uses Infisical's local `run` mode. That mode gives the child a loopback
-proxy address, CA trust configuration, and placeholders, but no Infisical token
-or real secret. T3 ignores ordinary proxy environment variables unless the
-explicit opt-in is present. Only the environment-scoped preview partition is
+Do not use that command with real credentials. Infisical local `run` gives its
+child a loopback proxy address, CA trust configuration, and placeholders, but no
+Infisical token or real secret. On macOS, however, its Seatbelt hard fence allows
+outbound TCP only to the Agent Proxy port. A launched T3 desktop process also
+needs outbound localhost access to its own server WebSocket, so wrapping the
+whole desktop application cannot currently preserve normal T3 connectivity. The
+same integration remains unproven on Linux, where the hard fence uses a separate
+network namespace.
+
+T3 ignores ordinary proxy environment variables unless the explicit opt-in is
+present. When opted in, only the environment-scoped preview partition is
 configured through Electron `session.setProxy`; existing pooled connections are
-closed immediately after configuration.
+closed immediately after configuration. This proves the browser-side seam, not
+compatibility with Infisical's process sandbox.
 
 The experiment deliberately rejects proxy URLs containing credentials.
 Infisical's standalone `start` plus `connect` mode encodes the project, folder
@@ -130,10 +142,15 @@ directly would make the token available to child processes and diagnostics.
 
 Other current limits:
 
-- The local Agent Proxy's OS sandbox contains the whole launched T3 process,
-  not only the preview renderer. Provider CLI state and T3's worktree-local
-  state therefore need to remain accessible through Infisical's documented
-  sandbox allowances.
+- Local Agent Proxy cannot safely wrap the whole T3 desktop process on macOS
+  while its hard fence admits only the proxy port. Disabling the sandbox is not
+  an acceptable workaround because the child could then reach local credential
+  stores and proxy configuration.
+- Standalone Agent Proxy is the likely next integration target. It requires a
+  host-local broker for its scoped, short-lived proxy credential, an exact
+  Electron proxy-authentication challenge handler, CA trust/pinning, lifecycle
+  handling, and tests proving that neither the endpoint credential nor resolved
+  values reach child environments or diagnostics.
 - Electron must trust the Agent Proxy MITM CA. Infisical local mode installs a
   persistent trusted root on macOS after a one-time user confirmation. Remote
   standalone mode needs a separate reviewed trust path because Electron does
