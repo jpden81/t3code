@@ -30,8 +30,23 @@ vi.mock("electron", () => ({
 }));
 
 import * as BrowserSession from "./BrowserSession.ts";
+import * as DesktopPreviewCredentialBroker from "../settings/DesktopPreviewCredentialBroker.ts";
 
-const layer = BrowserSession.layer.pipe(Layer.provide(NodeServices.layer));
+let brokerConfigured = false;
+const configureBrokerSession = vi.fn(() => Effect.succeed(brokerConfigured));
+const credentialBrokerLayer = Layer.succeed(
+  DesktopPreviewCredentialBroker.DesktopPreviewCredentialBroker,
+  DesktopPreviewCredentialBroker.DesktopPreviewCredentialBroker.of({
+    get: () => Effect.succeed(null),
+    save: () => Effect.die("unexpected credential broker save"),
+    remove: () => Effect.die("unexpected credential broker remove"),
+    configureSession: configureBrokerSession,
+  }),
+);
+const layer = BrowserSession.layer.pipe(
+  Layer.provideMerge(credentialBrokerLayer),
+  Layer.provide(NodeServices.layer),
+);
 const proxyEnvironmentNames = [
   "T3CODE_PREVIEW_USE_ENV_PROXY",
   "HTTPS_PROXY",
@@ -49,6 +64,8 @@ describe("BrowserSession", () => {
   beforeEach(() => {
     for (const name of proxyEnvironmentNames) delete process.env[name];
     sessions.clear();
+    brokerConfigured = false;
+    configureBrokerSession.mockClear();
     fromPartition.mockReset();
     fromPartition.mockImplementation((partition: string) => {
       const browserSession = {
@@ -129,6 +146,28 @@ describe("BrowserSession", () => {
       assert.isDefined(browserSession);
       assert.strictEqual(browserSession.setProxy.mock.calls.length, 0);
       assert.strictEqual(browserSession.closeAllConnections.mock.calls.length, 0);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("gives a host-vault broker precedence over process proxy variables", () => {
+    brokerConfigured = true;
+    process.env.T3CODE_PREVIEW_USE_ENV_PROXY = "true";
+    process.env.HTTPS_PROXY = "http://127.0.0.1:17322";
+
+    return Effect.gen(function* () {
+      const browserSessions = yield* BrowserSession.BrowserSession;
+      const partition = yield* browserSessions.getPartition("environment-brokered");
+      yield* browserSessions.getSession("environment-brokered");
+
+      const browserSession = sessions.get(partition);
+      assert.isDefined(browserSession);
+      const brokerCalls = configureBrokerSession.mock.calls as unknown as Array<
+        [string, typeof browserSession]
+      >;
+      assert.strictEqual(brokerCalls.length, 1);
+      assert.strictEqual(brokerCalls[0]?.[0], "environment-brokered");
+      assert.strictEqual(brokerCalls[0]?.[1], browserSession);
+      assert.strictEqual(browserSession.setProxy.mock.calls.length, 0);
     }).pipe(Effect.provide(layer));
   });
 
@@ -271,7 +310,14 @@ describe("BrowserSession", () => {
         "Failed to derive a desktop preview browser partition for scope environment-a.",
       );
       assert.notInclude(error.message, nativeCause.message);
-    }).pipe(Effect.provide(BrowserSession.layer.pipe(Layer.provide(failingCryptoLayer))));
+    }).pipe(
+      Effect.provide(
+        BrowserSession.layer.pipe(
+          Layer.provideMerge(credentialBrokerLayer),
+          Layer.provide(failingCryptoLayer),
+        ),
+      ),
+    );
   });
 
   it.effect("preserves session scope, partition, and the Electron failure", () =>

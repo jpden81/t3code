@@ -93,75 +93,90 @@ implement that contract without changing MCP or preview operation schemas. A
 public plugin API is intentionally deferred until adapter signing and permission
 isolation have a reviewed design.
 
-## Credential-brokering experiment
+## External credential-broker experiment
 
-Infisical Agent Proxy provides a second provider-neutral delivery mode worth
-testing before T3 grows provider adapters. Instead of resolving a password into
-the browser, the agent types a non-secret placeholder with the existing preview
-tools. The proxy substitutes the real value in the outgoing request body or
-query string after it leaves Electron. The page, agent, T3 server, and browser
-history never receive the real value.
+[Infisical Agent Vault](https://github.com/Infisical/agent-vault) is a close
+provider-neutral match for the external-provider use case. It is an open-source
+vault and HTTP credential proxy: an agent sends a request without the real
+credential, and Agent Vault injects the credential at the proxy boundary. Its
+vault can use Agent Vault's encrypted local store or an external credential
+store such as Infisical. This avoids adding Infisical retrieval logic to T3.
 
-Desktop preview sessions can explicitly opt into a credential-free HTTP proxy
-from the process environment. The seam is intentionally generic and is covered
-by the disposable assurance harness below. It is not yet a supported Infisical
-launch recipe.
+The desktop prototype now has a host-local connection broker in Browser
+Settings. A trusted user supplies:
 
-An initially attractive local launch shape was:
+- a credential-free HTTPS proxy endpoint
+- a Basic-auth username/token and password/vault scope
+- the interception root CA certificate
+- exact origins that may use the proxy
 
-```bash
-infisical secrets agent-proxy run \
-  --projectId=<project-id> \
-  --env=dev \
-  --path=/browser-tests \
-  --set-env T3CODE_PREVIEW_USE_ENV_PROXY=1 \
-  -- pnpm dev:desktop
-```
+Only ciphertext from Electron `safeStorage`, the endpoint, an interception-CA
+fingerprint, and the origin allowlist are persisted. The trusted desktop
+settings renderer holds setup values only while the local form is open and
+sends them over desktop IPC to the main process. The main process answers an
+exact Electron proxy-authentication challenge for the matching preview session;
+the preview renderer, T3 server, coding provider, agent tools, and child-process
+environment receive neither proxy credential. Removing a connection resets the
+session to direct networking and drops pooled connections.
 
-Do not use that command with real credentials. Infisical local `run` gives its
-child a loopback proxy address, CA trust configuration, and placeholders, but no
-Infisical token or real secret. On macOS, however, its Seatbelt hard fence allows
-outbound TCP only to the Agent Proxy port. A launched T3 desktop process also
-needs outbound localhost access to its own server WebSocket, so wrapping the
-whole desktop application cannot currently preserve normal T3 connectivity. The
-same integration remains unproven on Linux, where the hard fence uses a separate
-network namespace.
+An environment-local PAC endpoint routes only the configured origins through
+the broker. Other origins stay direct. The PAC source contains public routing
+metadata only. T3 rechecks the target origin, proxy host and port, Basic scheme,
+preview session, and first authentication attempt before decrypting the proxy
+credential. The browser session accepts the normal Chromium certificate result,
+or an otherwise unknown chain only when it reaches the pinned interception CA
+for the proxy or an allowed origin.
 
-T3 ignores ordinary proxy environment variables unless the explicit opt-in is
-present. When opted in, only the environment-scoped preview partition is
-configured through Electron `session.setProxy`; existing pooled connections are
-closed immediately after configuration. This proves the browser-side seam, not
-compatibility with Infisical's process sandbox.
+Agent Vault's transparent proxy currently speaks plain HTTP and carries its
+session token in hop-by-hop `Proxy-Authorization`. T3 deliberately does not send
+that credential over a non-TLS remote link. A direct Agent Vault deployment
+therefore needs a trusted-network/localhost exception that has not been accepted
+for this prototype, or an HTTPS transport wrapper in front of the proxy. The
+outer endpoint should use a publicly trusted certificate; the CA entered in T3
+is the Agent Vault interception root used for brokered target certificates.
 
-The experiment deliberately rejects proxy URLs containing credentials.
-Infisical's standalone `start` plus `connect` mode encodes the project, folder
-scope, and a short-lived agent token in HTTP Basic proxy credentials. Supporting
-that mode safely requires a host-local credential broker and an exact
-proxy-authentication challenge handler; accepting the credential-bearing URL
-directly would make the token available to child processes and diagnostics.
+The control plane is not integrated. T3 does not mint sessions, call the Agent
+Vault SDK, fetch a CA, rotate tokens, or read credentials. An operator currently
+creates a vault-scoped session outside T3 and enters the proxy connection once
+in the trusted desktop form. Agent Vault documents scoped sessions with a
+configurable five-minute to seven-day lifetime; expiry therefore needs an
+update/reconnect flow before this can be considered finished.
 
-Other current limits:
+For strict isolation, Agent Vault recommends running the vault on a separate
+machine from the agent. A same-host deployment does not protect vault storage
+from an unsandboxed process with the same filesystem authority. In either case,
+the Agent Vault vault should deny unmatched hosts; T3's exact-origin PAC is a
+second, independent routing boundary rather than a replacement for broker
+policy.
 
-- Local Agent Proxy cannot safely wrap the whole T3 desktop process on macOS
-  while its hard fence admits only the proxy port. Disabling the sandbox is not
-  an acceptable workaround because the child could then reach local credential
-  stores and proxy configuration.
-- Standalone Agent Proxy is the likely next integration target. It requires a
-  host-local broker for its scoped, short-lived proxy credential, an exact
-  Electron proxy-authentication challenge handler, CA trust/pinning, lifecycle
-  handling, and tests proving that neither the endpoint credential nor resolved
-  values reach child environments or diagnostics.
-- Electron must trust the Agent Proxy MITM CA. Infisical local mode installs a
-  persistent trusted root on macOS after a one-time user confirmation. Remote
-  standalone mode needs a separate reviewed trust path because Electron does
-  not consume Node's CA environment variables automatically.
-- Substitution depends on the website's request representation. JSON,
-  form-urlencoded bodies, headers, paths, and query strings are supported by
-  Agent Proxy service rules; multipart or compressed bodies need explicit
-  verification before use.
-- Exact host and path matching, environment scope, secret rotation, and broker
-  activity records remain Infisical policy. T3's project authorization and
-  production deny policy are still separate controls.
+The earlier environment-proxy experiment remains as a narrow compatibility
+seam. T3 ignores ordinary proxy environment variables unless
+`T3CODE_PREVIEW_USE_ENV_PROXY=1` is present, rejects credential-bearing proxy
+URLs, and applies the proxy only to an environment-scoped preview partition.
+It proves placeholder substitution but is not a safe way to pass Agent Vault or
+Infisical authentication into T3.
+
+Current external-broker limits:
+
+- Setup values transiently exist as JavaScript strings in the trusted desktop
+  settings renderer and its local IPC call. They are excluded from server/RPC
+  and preview contracts, but cannot be zeroed reliably; a main-process-owned
+  native prompt would be a stricter future boundary.
+- The authorization unit is a T3 environment/preview partition, not yet a
+  canonical project. Every project using that environment shares the same
+  browser host and broker policy.
+- Setup and rotation are desktop-local and manual. Web and mobile can use the
+  resulting preview session but cannot read or change broker authentication.
+- Only one interception CA fingerprint is stored. An HTTPS wrapper using a
+  private CA distinct from the interception CA is not supported.
+- Exact-origin routing does not express path-level policy. Agent Vault service
+  rules must enforce host, path, method, credential, and unmatched-host policy.
+- This path brokers HTTP requests. A website password can be substituted only
+  when the broker has an appropriate service rule for that request shape;
+  multipart, compressed, client-encrypted, or non-HTTP authentication needs
+  separate verification.
+- Production denial, project consent, local audit persistence, session expiry,
+  and provider health are not yet represented in this broker connection model.
 
 ## Prototype findings and unresolved rollout work
 
@@ -202,20 +217,28 @@ URLs, protected-URL consumption without browser navigation, exact origin and
 project rejection, unavailable-vault failure, and cross-tab credential
 serialization.
 
-The broker experiment additionally has a disposable Electron assurance harness:
+The proxy experiments additionally have disposable Electron assurance harnesses:
 
 ```bash
 pnpm --filter @t3tools/desktop assure:preview-proxy
+pnpm --filter @t3tools/desktop assure:preview-authenticated-proxy
 ```
 
-It holds an obvious sentinel secret only in a fake local proxy, runs the actual
-T3 `BrowserSession` service inside Electron, and gives that browser only a
-placeholder. The harness proves password-body substitution, query substitution,
-cookie persistence, sanitized redirects, and absence of the sentinel from
-captured browser state, browser history, and child output. It uses a unique
-temporary Electron user-data directory and removes only that directory after
-exit.
+The first holds an obvious sentinel secret only in a fake local proxy, runs the
+actual T3 `BrowserSession` service inside Electron, and gives that browser only
+a placeholder. It proves password-body substitution, query substitution, cookie
+persistence, sanitized redirects, and absence of the sentinel from captured
+browser state, browser history, and child output.
 
-Real Infisical integration, packaged T3 integration, delayed diagnostic events,
-crash reporting, and telemetry capture still need dedicated release assurance
-before either delivery mode can move out of experimental status.
+The second runs the real host-local connection broker against a fake
+authenticated TLS proxy. It proves OS-vault ciphertext persistence, Basic proxy
+challenge handling, pinned interception-CA trust, exact-origin PAC routing,
+direct routing for an unapproved origin, placeholder transport, and absence of
+the proxy username/password from browser capture, registry plaintext, and child
+output. Both use unique temporary Electron user-data/state directories and
+remove only those directories after exit.
+
+Live Agent Vault with an Infisical credential store, the required HTTPS transport
+wrapper, packaged T3 integration, delayed diagnostic events, crash reporting,
+and telemetry capture still need dedicated release assurance before either
+delivery mode can move out of experimental status.

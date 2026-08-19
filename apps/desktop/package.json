@@ -10,6 +10,7 @@
     "typecheck": "tsgo --noEmit",
     "test": "vp test run --passWithNoTests",
     "assure:preview-proxy": "node scripts/preview-proxy-assurance.mjs",
+    "assure:preview-authenticated-proxy": "node scripts/preview-authenticated-proxy-assurance.mjs",
     "smoke-test": "node scripts/smoke-test.mjs"
   },
   "dependencies": {

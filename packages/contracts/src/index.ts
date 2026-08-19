@@ -28,6 +28,7 @@ export * from "./assets.ts";
 export * from "./review.ts";
 export * from "./preview.ts";
 export * from "./previewAutomation.ts";
+export * from "./previewCredentialBroker.ts";
 export * from "./browserCredentials.ts";
 export * from "./resourceTelemetry.ts";
 export * from "./usage.ts";

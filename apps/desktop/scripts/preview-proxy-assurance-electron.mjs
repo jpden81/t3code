@@ -45,13 +45,25 @@ const run = async () => {
   delete process.env.NO_PROXY;
   delete process.env.no_proxy;
 
-  const [NodeServices, Effect, BrowserSession] = await Promise.all([
-    import("@effect/platform-node/NodeServices"),
-    import("effect/Effect"),
-    import(new URL("../src/preview/BrowserSession.ts", import.meta.url).href),
-  ]);
+  const [NodeServices, Effect, Layer, BrowserSession, DesktopPreviewCredentialBroker] =
+    await Promise.all([
+      import("@effect/platform-node/NodeServices"),
+      import("effect/Effect"),
+      import("effect/Layer"),
+      import(new URL("../src/preview/BrowserSession.ts", import.meta.url).href),
+      import(new URL("../src/settings/DesktopPreviewCredentialBroker.ts", import.meta.url).href),
+    ]);
+  const brokerLayer = Layer.succeed(
+    DesktopPreviewCredentialBroker.DesktopPreviewCredentialBroker,
+    DesktopPreviewCredentialBroker.DesktopPreviewCredentialBroker.of({
+      get: () => Effect.succeed(null),
+      save: () => Effect.die("unexpected credential broker save"),
+      remove: () => Effect.die("unexpected credential broker remove"),
+      configureSession: () => Effect.succeed(false),
+    }),
+  );
   const service = await Effect.runPromise(
-    BrowserSession.make.pipe(Effect.provide(NodeServices.layer)),
+    BrowserSession.make.pipe(Effect.provide(brokerLayer), Effect.provide(NodeServices.layer)),
   );
   const scope = `preview-proxy-assurance-${process.pid}`;
   const partition = await Effect.runPromise(service.getPartition(scope));

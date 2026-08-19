@@ -49,6 +49,11 @@ import {
   removeBrowserCredential,
   saveBrowserCredential,
 } from "./methods/browserCredentials.ts";
+import {
+  getPreviewCredentialBroker,
+  removePreviewCredentialBroker,
+  savePreviewCredentialBroker,
+} from "./methods/previewCredentialBroker.ts";
 import { getWslState, setWslBackendEnabled, setWslDistro, setWslOnly } from "./methods/wsl.ts";
 
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
@@ -69,6 +74,9 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(listBrowserCredentials);
   yield* ipc.handle(saveBrowserCredential);
   yield* ipc.handle(removeBrowserCredential);
+  yield* ipc.handle(getPreviewCredentialBroker);
+  yield* ipc.handle(savePreviewCredentialBroker);
+  yield* ipc.handle(removePreviewCredentialBroker);
 
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(ensureSshEnvironment);

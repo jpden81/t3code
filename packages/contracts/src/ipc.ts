@@ -1075,6 +1075,17 @@ export const DesktopPreviewAutomationWaitForInputSchema = Schema.Struct({
 });
 
 export interface DesktopBridge {
+  previewCredentialBroker: {
+    get: (
+      scope: import("./previewCredentialBroker.ts").PreviewCredentialBrokerScopeInput,
+    ) => Promise<import("./previewCredentialBroker.ts").PreviewCredentialBrokerMetadata | null>;
+    save: (
+      input: import("./previewCredentialBroker.ts").PreviewCredentialBrokerWriteInput,
+    ) => Promise<import("./previewCredentialBroker.ts").PreviewCredentialBrokerMetadata>;
+    remove: (
+      input: import("./previewCredentialBroker.ts").PreviewCredentialBrokerScopeInput,
+    ) => Promise<void>;
+  };
   browserCredentials: {
     list: (
       scope: import("./browserCredentials.ts").BrowserCredentialProfileScopeInput,

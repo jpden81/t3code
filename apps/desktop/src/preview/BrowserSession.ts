@@ -9,6 +9,8 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import * as DesktopPreviewCredentialBroker from "../settings/DesktopPreviewCredentialBroker.ts";
+
 const PREVIEW_PARTITION_PREFIX = "persist:t3code-preview-";
 const PREVIEW_ENV_PROXY_OPT_IN = "T3CODE_PREVIEW_USE_ENV_PROXY";
 const PREVIEW_ENV_PROXY_ENABLED_VALUES = new Set(["1", "true", "on"]);
@@ -225,6 +227,7 @@ export const resolvePreviewProxyConfiguration = (
 
 export const make = Effect.gen(function* BrowserSessionMake() {
   const crypto = yield* Crypto.Crypto;
+  const credentialBroker = yield* DesktopPreviewCredentialBroker.DesktopPreviewCredentialBroker;
   const sessionsRef = yield* SynchronizedRef.make<ReadonlyMap<string, Session>>(new Map());
 
   const getPartition = Effect.fn("BrowserSession.getPartition")(function* (scope = "shared") {
@@ -271,25 +274,38 @@ export const make = Effect.gen(function* BrowserSessionMake() {
           }),
       }).pipe(
         Effect.flatMap(([browserSession, next]) =>
-          resolvePreviewProxyConfiguration(process.env, scope).pipe(
-            Effect.flatMap((proxyConfiguration) =>
-              proxyConfiguration === null
+          credentialBroker.configureSession(scope, browserSession).pipe(
+            Effect.mapError(
+              () =>
+                new BrowserSessionProxyConfigurationError({
+                  scope,
+                  reason: "electron-configuration-failed",
+                }),
+            ),
+            Effect.flatMap((configuredByBroker) =>
+              configuredByBroker
                 ? Effect.succeed([browserSession, next] as const)
-                : Effect.tryPromise({
-                    try: async () => {
-                      await browserSession.setProxy({
-                        mode: "fixed_servers",
-                        ...proxyConfiguration,
-                      });
-                      await browserSession.closeAllConnections();
-                      return [browserSession, next] as const;
-                    },
-                    catch: () =>
-                      new BrowserSessionProxyConfigurationError({
-                        scope,
-                        reason: "electron-configuration-failed",
-                      }),
-                  }),
+                : resolvePreviewProxyConfiguration(process.env, scope).pipe(
+                    Effect.flatMap((proxyConfiguration) =>
+                      proxyConfiguration === null
+                        ? Effect.succeed([browserSession, next] as const)
+                        : Effect.tryPromise({
+                            try: async () => {
+                              await browserSession.setProxy({
+                                mode: "fixed_servers",
+                                ...proxyConfiguration,
+                              });
+                              await browserSession.closeAllConnections();
+                              return [browserSession, next] as const;
+                            },
+                            catch: () =>
+                              new BrowserSessionProxyConfigurationError({
+                                scope,
+                                reason: "electron-configuration-failed",
+                              }),
+                          }),
+                    ),
+                  ),
             ),
           ),
         ),

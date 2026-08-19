@@ -54,6 +54,7 @@ import {
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import { BrowserCredentialProfilesSettings } from "./BrowserCredentialProfilesSettings";
+import { PreviewCredentialBrokerSettings } from "./PreviewCredentialBrokerSettings";
 
 const FILL_VALUE = "fill";
 const RESPONSIVE_VALUE = "responsive";
@@ -477,6 +478,7 @@ export function IntegrationsSettingsPanel() {
         ) : (
           previewDefaults
         )}
+        {previewDefaultsDisabled ? null : <PreviewCredentialBrokerSettings />}
         {previewDefaultsDisabled ? null : <BrowserCredentialProfilesSettings />}
       </SettingsSection>
     </SettingsPageContainer>

@@ -28,6 +28,12 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 }
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  previewCredentialBroker: {
+    get: (scope) => ipcRenderer.invoke(IpcChannels.PREVIEW_CREDENTIAL_BROKER_GET_CHANNEL, scope),
+    save: (input) => ipcRenderer.invoke(IpcChannels.PREVIEW_CREDENTIAL_BROKER_SAVE_CHANNEL, input),
+    remove: (scope) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_CREDENTIAL_BROKER_REMOVE_CHANNEL, scope),
+  },
   browserCredentials: {
     list: (scope) => ipcRenderer.invoke(IpcChannels.BROWSER_CREDENTIAL_LIST_CHANNEL, scope),
     save: (input) => ipcRenderer.invoke(IpcChannels.BROWSER_CREDENTIAL_SAVE_CHANNEL, input),
